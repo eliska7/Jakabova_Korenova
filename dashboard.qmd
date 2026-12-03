@@ -1,0 +1,110 @@
+---
+title: "Dekarbonizácia a emisie CO2 vo svete"
+format:
+  dashboard:
+    theme: cosmo
+    embed-resources: true
+---
+
+```{r setup-dashboard}
+library(tidyverse)
+library(knitr)
+library(scales)
+
+# Načítanie uložených výsledkov (dashboard nevolá API a nepočíta modely odznova)
+data_clean         <- readRDS(file.path("data", "data_clean.rds"))
+porovnanie_modelov <- readRDS(file.path("data", "porovnanie_modelov.rds"))
+vysledky_test      <- readRDS(file.path("data", "vysledky_test.rds"))
+
+# Výpočet kľúčových metrík pre hodnotové boxy
+pocet_pozorovani <- nrow(data_clean)
+rmse_naivny      <- porovnanie_modelov$RMSE_test[1]
+rmse_lasso       <- porovnanie_modelov$RMSE_test[4]
+zlepsenie_pct    <- round((1 - rmse_lasso / rmse_naivny) * 100, 1)
+r2_test          <- round(cor(vysledky_test$log_co2, vysledky_test$pred_lasso)^2 * 100, 1)
+```
+
+# Prehľad a odpoveď pre ministerstvo
+
+## Row {height=25%}
+
+```{r}
+#| content: valuebox
+#| title: "Analyzované pozorovania (2000–2022)"
+list(
+  icon = "globe",
+  color = "primary",
+  value = format(pocet_pozorovani, big.mark = " ")
+)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Zníženie chyby predikcie (RMSE vs. naivný)"
+list(
+  icon = "graph-down-arrow",
+  color = "success",
+  value = paste0("-", zlepsenie_pct, " %")
+)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Vysvetlená variabilita emisií (Test R²)"
+list(
+  icon = "check-circle",
+  color = "info",
+  value = paste0(r2_test, " %")
+)
+```
+
+## Row {height=75%}
+
+### Column {width=55%}
+
+```{r}
+#| title: "Vyšší podiel obnoviteľnej energie systematicky znižuje emisie CO2"
+ggplot(data_clean, aes(x = oze_podiel, y = log_co2)) +
+  geom_point(alpha = 0.2, color = "#2b8cbe") +
+  geom_smooth(method = "lm", color = "#045a8d", linewidth = 1.2) +
+  labs(
+    x = "Podiel obnoviteľnej energie na konečnej spotrebe (%)",
+    y = "Logaritmus emisií CO2 (log ton/obyv.)"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+### Column {width=45%}
+
+```{r}
+#| title: "LASSO a OLS modely znižujú chybu predikcie o viac než tri štvrtiny"
+kable(porovnanie_modelov, digits = 4)
+```
+
+# Výsledky modelu (Testovacia vzorka)
+
+## Row
+
+### Column {width=65%}
+
+```{r}
+#| title: "Predikované emisie CO2 z modelu LASSO sa tesne zhodujú so skutočnosťou"
+ggplot(vysledky_test, aes(x = log_co2, y = pred_lasso)) +
+  geom_point(alpha = 0.35, color = "#238b45") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "black", linewidth = 1) +
+  labs(
+    x = "Skutočné emisie CO2 na testovacej vzorke (log ton/obyv.)",
+    y = "Predikované emisie CO2 modelom LASSO (log ton/obyv.)"
+  ) +
+  theme_minimal(base_size = 13)
+```
+
+### Column {width=35%}
+
+::: {.card title="Kľúčové odporúčanie pre rozhodovanie"}
+**Hlavné zistenie:** Emisie $CO_2$ na obyvateľa sú na 90+ % určené celkovou spotrebou energie a podielom obnoviteľných zdrojov (OZE).
+
+**Odporúčanie pre Ministerstvo životného prostredia:**
+* Nespoliehať sa len na rast HDP a efekt Environmentálnej Kuznetsovej krivky.
+* Prioritne podporovať **znižovanie energetickej náročnosti** a **zvyšovanie podielu OZE** v konečnej spotrebe, čo prináša okamžitý a merateľný pokles emisií.
+:::
