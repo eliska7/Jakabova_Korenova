@@ -328,20 +328,4 @@ Klasická lineárna regresia (OLS) aj regularizovaný model **LASSO** znížili 
 
 ---
 
-# Rozdelenie práce
 
-| Člen | Vedie časti | Podieľa sa na | Commity (počet) |
-| :--- | :--- | :--- | :--- |
-| Meno Priezvisko 1 | Dáta z API, Upratanie, EDA | Modely, Interpretácia, Prezentácia | 6 |
-| Meno Priezvisko 2 | Modely a predikcia, Dashboard | Upratanie, Interpretácia, Prezentácia | 6 |
-
----
-
-# Git
-
-Výstup príkazu `git log --oneline` z repozitára projektu pred odovzdaním:
-
-```text
-# SEM PRED ODOVZDANÍM VLOŽTE SKUTOČNÝ VÝSTUP PRÍKAZU: git log --oneline
-# (musí obsahovať aspoň 10 commitov, z toho minimálne 4 od každého člena dvojice)
-```
