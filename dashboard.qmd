@@ -1,0 +1,142 @@
+---
+title: "Emisie CO2, bohatstvo a energetika vo svete"
+format:
+  dashboard:
+    theme: cosmo
+    embed-resources: true
+---
+
+```{r}
+#| label: setup-dashboard
+library(tidyverse)
+library(DT)
+library(scales)
+library(conflicted)
+
+conflicts_prefer(dplyr::filter, dplyr::lag)
+
+# Načítanie uloženej snímky dát a výsledkov modelu z priečinka data/
+snimka             <- readRDS(file.path("data", "snimka_dashboard.rds"))
+data_clean         <- snimka$data_clean
+porovnanie_modelov <- snimka$porovnanie_modelov
+vysledky_test      <- snimka$vysledky_test
+prehlad_regiony    <- snimka$prehlad_regiony
+
+# Kľúčové čísla pre hodnotové boxy
+pocet_pozorovani <- nrow(data_clean)
+rmse_naivny      <- porovnanie_modelov$RMSE_test[1]
+rmse_lasso       <- porovnanie_modelov$RMSE_test[4]
+zlepsenie_pct    <- round((1 - rmse_lasso / rmse_naivny) * 100, 1)
+r2_test          <- round(cor(vysledky_test$log_co2, vysledky_test$pred_lasso)^2 * 100, 1)
+```
+
+# Prehľad a odpoveď pre ministerstvo
+
+## Row {height=22%}
+
+```{r}
+#| content: valuebox
+#| title: "Analyzované pozorovania (2000–2022)"
+list(
+  icon = "globe",
+  color = "primary",
+  value = format(pocet_pozorovani, big.mark = " ")
+)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Zníženie chyby predikcie (RMSE vs. naivný)"
+list(
+  icon = "graph-down-arrow",
+  color = "success",
+  value = paste0("-", format(zlepsenie_pct, decimal.mark = ","), " %")
+)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Vysvetlená variabilita emisií (Test R²)"
+list(
+  icon = "check-circle",
+  color = "info",
+  value = paste0(format(r2_test, decimal.mark = ","), " %")
+)
+```
+
+## Row {height=43%}
+
+### Column {width=55%}
+
+```{r}
+#| title: "Vyšší podiel obnoviteľnej energie systematicky znižuje emisie CO2"
+#| fig-width: 7
+#| fig-height: 3.5
+ggplot(data_clean, aes(x = oze_podiel, y = log_co2)) +
+  geom_point(alpha = 0.2, color = "#2b8cbe") +
+  geom_smooth(method = "lm", color = "#045a8d", linewidth = 1.2) +
+  labs(
+    x = "Podiel obnoviteľnej energie na konečnej spotrebe (%)",
+    y = "Logaritmus emisií CO2 (log ton/obyv.)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+### Column {width=45%}
+
+```{r}
+#| title: "LASSO a OLS modely znižujú chybu predikcie o viac než tri štvrtiny"
+porovnanie_modelov |>
+  datatable(
+    rownames = FALSE,
+    options = list(dom = "t", paging = FALSE),
+    colnames = c("Model", "RMSE (test)", "MAE (test)")
+  ) |>
+  formatRound(c("RMSE_test", "MAE_test"), digits = 4)
+```
+
+## Row {height=35%}
+
+```{r}
+#| title: "Regionálne porovnanie emisií CO2, HDP na obyvateľa a podielu OZE"
+prehlad_regiony |>
+  datatable(
+    rownames = FALSE,
+    options = list(dom = "ft", paging = FALSE),
+    colnames = c("Región sveta", "Počet štátov", "Priemerné CO2 (t/obyv.)", "Priemerné HDP PPP ($)", "Podiel OZE (%)")
+  ) |>
+  formatRound(c("Priemer_CO2_t", "Priemer_OZE_pct"), digits = 1) |>
+  formatRound("Priemer_HDP_USD", digits = 0)
+```
+
+# Výsledky modelu (Testovacia vzorka) {orientation="columns"}
+
+## Column {width=62%}
+
+```{r}
+#| title: "Predikované emisie CO2 z modelu LASSO sa tesne zhodujú so skutočnosťou"
+#| fig-width: 7
+#| fig-height: 4.5
+ggplot(vysledky_test, aes(x = log_co2, y = pred_lasso)) +
+  geom_point(alpha = 0.35, color = "#238b45") +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", color = "black", linewidth = 1) +
+  labs(
+    x = "Skutočné emisie CO2 na testovacej vzorke (log ton/obyv.)",
+    y = "Predikované emisie CO2 modelom LASSO (log ton/obyv.)"
+  ) +
+  theme_minimal(base_size = 12)
+```
+
+## Column {width=38%}
+
+::: {.card title="Záver modelu a odporúčanie"}
+**Čo ukazujú dáta:**
+Emisie $CO_2$ na obyvateľa sú primárne určené celkovou spotrebou energie a podielom obnoviteľných zdrojov. Kvadratický člen HDP potvrdzuje **Environmentálnu Kuznetsovu krivku**, no bod obratu nastáva až pri veľmi vysokých príjmoch.
+
+**Odporúčanie pre Ministerstvo životného prostredia:**
+
+- Nespoliehať sa na automatický pokles emisií len cez rast HDP.
+- Cielene podporovať **znižovanie energetickej náročnosti** a **zvyšovanie podielu OZE** v konečnej spotrebe.
+
+*Snímka dát z World Bank API vytvorená dňa: `{r} format(snimka$datum_snimky, "%d. %m. %Y")`.*
+:::

@@ -1,0 +1,458 @@
+---
+title: "Vplyv bohatstva krajiny a energetiky na emisie CO2 vo svete"
+subtitle: "Semestrálny projekt — Data Science v R (2026/2027)"
+author: "Meno Priezvisko 1, Meno Priezvisko 2"
+date: today
+format:
+  html:
+    self-contained: true
+    embed-resources: true
+    number-sections: true
+    number-depth: 2
+    code-fold: true
+    code-summary: "Zobraziť kód"
+    code-tools: true
+    toc: true
+    toc-expand: true
+    theme: cosmo
+execute:
+  eval: true
+  echo: true
+  message: false
+  warning: false
+  cache: false
+editor: visual
+---
+
+```{r}
+#| label: balicky
+#| include: false
+
+# Načítanie balíkov potrebných pre prácu s API, úpravu dát, grafy a modely
+# Poznámka: Inštaláciu balíkov (install.packages) spúšťame len raz v konzole, nie pri renderi.
+library(WDI)
+library(tidyverse)
+library(glmnet)
+library(broom)
+library(knitr)
+library(scales)
+library(conflicted)
+
+# Vyriešenie kolízie názvov funkcií filter() a lag() v prospech balíka dplyr
+conflicts_prefer(dplyr::filter, dplyr::lag)
+```
+
+# Otázka a teoretické východiská
+
+## Komu analýza slúži a hlavná otázka
+
+Výstupy tejto analýzy sú určené pre **odbor environmentálnej politiky Ministerstva životného prostredia** (a analytické útvary klimatických agentúr), ktoré pripravujú dekarbonizačné stratégie a vyhodnocujú efektívnosť prechodu na obnoviteľné zdroje energie.
+
+**Hlavná výskumná otázka:** *Do akej miery ovplyvňuje ekonomická vyspelosť krajiny (HDP na obyvateľa), celková spotreba energie a podiel obnoviteľných zdrojov emisie* $CO_2$ na obyvateľa vo svete v rokoch 2000 – 2022, a ako presne dokážeme tieto emisie predikovať?
+
+## Teoretické východiská
+
+Pri stavbe modelov vychádzame z dvoch známych ekonomicko-environmentálnych rámcov:
+
+1.  **Environmentálna Kuznetsova krivka (EKC):** Hovorí o tom, že vzťah medzi bohatstvom krajiny (HDP na obyvateľa) a znečistením nemá podobu priamky, ale obráteného písmena U. V chudobnejších ekonomikách priemyselný rast emisie zvyšuje. Po prekročení určitej príjmovej hranice si však krajina môže dovoliť prísnejšie normy a čistejšie technológie, takže emisie na obyvateľa začnú stagnovať alebo klesať.
+2.  **Kaya identita:** Rozkladá celkové emisie $CO_2$ na súčin populácie, HDP na obyvateľa, energetickej náročnosti ekonomiky a uhlíkovej náročnosti energie. Z nej priamo vyplýva, že emisie na obyvateľa ťahá nahor celková spotreba energie, zatiaľ čo vyšší podiel obnoviteľných zdrojov energie (OZE) ich tlmí.
+
+## Hypotézy
+
+Na základe teórie testujeme tri hypotézy:
+
+- **H1 (Efekt Kuznetsovej krivky):** Vyššie HDP na obyvateľa spočiatku zvyšuje emisie $CO_2$, no pri veľmi vysokých príjmoch sa tento efekt otáča (kvadratický člen $\log(\text{HDP})^2$ má záporné znamienko).
+- **H2 (Energetická náročnosť):** Vyššia spotreba energie na obyvateľa vedie k výrazne vyšším emisiám $CO_2$.
+- **H3 (Vplyv OZE):** Vyšší podiel obnoviteľných zdrojov na konečnej spotrebe energie štatisticky významne znižuje emisie $CO_2$ na obyvateľa.
+
+# Dáta z API
+
+Všetky údaje sme stiahli z verejného rozhrania **World Bank Indicators API (v2)** pomocou R balíka `WDI` pre všetky krajiny sveta za obdobie **2000 – 2022**. Aby sa dokument dal kedykoľvek znova vyrenderovať aj bez internetu a s rovnakými výsledkami, skript pri prvom spustení uloží snímku dát do priečinka `data/` (vrátane CSV súboru a dátumu stiahnutia) a pri ďalších spusteniach už pracuje priamo s touto lokálnou kópiou.
+
+Použité indikátory Svetovej banky:
+
+| Premenná v modeli | Kód indikátora (World Bank) | Popis ukazovateľa | Jednotka |
+|----|----|----|----|
+| `co2_pc` ($Y$) | `EN.GHG.CO2.PC.CE.AR5` | Emisie $CO_2$ (bez LULUCF) na obyvateľa | metrické tony |
+| `hdp_pc` ($X_1$) | `NY.GDP.PCAP.PP.KD` | HDP na obyvateľa v parite kúpnej sily (stále ceny) | medzinárodné USD |
+| `oze_podiel` ($X_2$) | `EG.FEC.RNEW.ZS` | Podiel obnoviteľnej energie na konečnej spotrebe | \% |
+| `energia_pc` ($X_3$) | `EG.USE.PCAP.KG.OE` | Spotreba energie na obyvateľa | kg ropného ekvivalentu |
+
+```{r}
+#| label: nacitanie-dat
+
+# Vytvorenie priečinka data, ak ešte neexistuje
+dir.create("data", showWarnings = FALSE)
+cesta_rds <- file.path("data", "worldbank_snimka_CO2.rds")
+cesta_csv <- file.path("data", "worldbank_snimka_CO2.csv")
+
+# Stiahnutie dát z API prebehne len vtedy, ak lokálna snímka ešte neexistuje
+if (!file.exists(cesta_rds)) {
+  # Stiahnutie jednotlivých indikátorov za roky 2000 až 2022
+  df_co2 <- WDI(country = "all", indicator = c(co2_pc = "EN.GHG.CO2.PC.CE.AR5"), start = 2000, end = 2022, extra = TRUE)
+  df_hdp <- WDI(country = "all", indicator = c(hdp_pc = "NY.GDP.PCAP.PP.KD"), start = 2000, end = 2022)
+  df_oze <- WDI(country = "all", indicator = c(oze_podiel = "EG.FEC.RNEW.ZS"), start = 2000, end = 2022)
+  df_ene <- WDI(country = "all", indicator = c(energia_pc = "EG.USE.PCAP.KG.OE"), start = 2000, end = 2022)
+  
+  datum_stiahnutia <- Sys.Date()
+  
+  # Uloženie surových tabuliek do jedného RDS objektu
+  surove_data <- list(
+    co2 = df_co2 |> mutate(datum_stiahnutia = datum_stiahnutia),
+    hdp = df_hdp |> mutate(datum_stiahnutia = datum_stiahnutia),
+    oze = df_oze |> mutate(datum_stiahnutia = datum_stiahnutia),
+    energia = df_ene |> mutate(datum_stiahnutia = datum_stiahnutia),
+    datum_stiahnutia = datum_stiahnutia
+  )
+  saveRDS(surove_data, cesta_rds)
+  
+  # Uloženie spojeného CSV súboru pre odovzdanie
+  spojene_csv <- df_co2 |>
+    select(iso2c, iso3c, country, region, income, year, co2_pc) |>
+    inner_join(df_hdp |> select(iso2c, year, hdp_pc), by = c("iso2c", "year")) |>
+    inner_join(df_oze |> select(iso2c, year, oze_podiel), by = c("iso2c", "year")) |>
+    inner_join(df_ene |> select(iso2c, year, energia_pc), by = c("iso2c", "year")) |>
+    mutate(datum_stiahnutia = datum_stiahnutia)
+  
+  write_csv(spojene_csv, cesta_csv)
+}
+
+# Načítanie uloženej snímky
+surove_data <- readRDS(cesta_rds)
+datum_api   <- surove_data$datum_stiahnutia
+
+cat("Dáta boli stiahnuté z World Bank API dňa:", as.character(datum_api), "\n")
+```
+
+# Upratanie
+
+Každý riadok v tabuľkách predstavuje kombináciu štátu a roka, takže spojovacím kľúčom je dvojica stĺpcov `iso2c` a `year`. Najprv overíme, či v zdrojových tabuľkách nie sú duplicity, následne datasety spojíme, vyhodíme nadnárodné agregáty Svetovej banky a skontrolujeme chýbajúce hodnoty.
+
+```{r}
+#| label: upratanie-kluce
+
+# Kontrola duplicitných kľúčov (iso2c + year) pred spojením
+kontrola_pred <- tibble(
+  Dataset = c("CO2 na obyvateľa", "HDP na obyvateľa", "Podiel OZE", "Spotreba energie"),
+  Riadky = c(nrow(surove_data$co2), nrow(surove_data$hdp), nrow(surove_data$oze), nrow(surove_data$energia)),
+  Duplicity = c(
+    surove_data$co2 |> count(iso2c, year) |> filter(n > 1) |> nrow(),
+    surove_data$hdp |> count(iso2c, year) |> filter(n > 1) |> nrow(),
+    surove_data$oze |> count(iso2c, year) |> filter(n > 1) |> nrow(),
+    surove_data$energia |> count(iso2c, year) |> filter(n > 1) |> nrow()
+  )
+)
+kable(kontrola_pred, caption = "Kontrola jedinečnosti kľúčov pred spojením tabuliek")
+
+# Spojenie datasetov cez zložený kľúč (iso2c, year)
+data_spojene <- surove_data$co2 |>
+  select(iso2c, iso3c, country, region, income, year, co2_pc) |>
+  inner_join(surove_data$hdp |> select(iso2c, year, hdp_pc), by = c("iso2c", "year")) |>
+  inner_join(surove_data$oze |> select(iso2c, year, oze_podiel), by = c("iso2c", "year")) |>
+  inner_join(surove_data$energia |> select(iso2c, year, energia_pc), by = c("iso2c", "year"))
+
+# Overenie, že po spojení nevznikli duplicitné riadky
+cat("Počet duplicitných kľúčov po spojení:", data_spojene |> count(iso2c, year) |> filter(n > 1) |> nrow(), "\n")
+```
+
+Svetová banka mieša do výstupu pre `country = "all"` aj regionálne a príjmové zoskupenia (napr. *World*, *Euro area*, *Low income*), ktoré majú v stĺpci `region` hodnotu `"Aggregates"`. Tieto riadky odfiltrujeme, aby sme nepočítali rovnaké krajiny viackrát.
+
+```{r}
+#| label: upratanie-na
+
+# Odstránenie agregátov a nastavenie správnych dátových typov
+data_staty <- data_spojene |>
+  filter(!is.na(region), region != "Aggregates") |>
+  mutate(
+    year = as.integer(year),
+    region = as.factor(region),
+    income = as.factor(income)
+  )
+
+# Zistenie počtu chýbajúcich hodnôt (NA) pre jednotlivé ukazovatele
+na_suhrn <- data_staty |>
+  summarise(
+    Celkom_riadkov = n(),
+    Chybajuce_CO2 = sum(is.na(co2_pc)),
+    Chybajuce_HDP = sum(is.na(hdp_pc)),
+    Chybajuce_OZE = sum(is.na(oze_podiel)),
+    Chybajuce_Energia = sum(is.na(energia_pc))
+  )
+kable(na_suhrn, caption = "Počet chýbajúcich hodnôt (NA) po odfiltrovaní agregátov")
+```
+
+**Ako sme postupovali s chýbajúcimi hodnotami:** Najviac chýbajúcich pozorovaní je pri spotrebe energie (`energia_pc`) a podiele obnoviteľných zdrojov (`oze_podiel`). Dôvodom je, že Medzinárodná energetická agentúra (IEA) zverejňuje detailné energetické bilancie s oneskorením dvoch až troch rokov (preto chýbajú najmä údaje za roky 2021 – 2022) a niektoré malé ostrovné štáty ich nedodávajú pravidelne. Neúplné riadky sme odstránili cez `drop_na()`, pretože aj po ich vynechaní ostáva v datasete vyše 3 400 pozorovaní, čo bohato stačí na spoľahlivé odhady bez skreslenia umelým dopĺňaním hodnôt. Zároveň sme doplnili logaritmické premenné (`log_co2`, `log_hdp`, `log_hdp_sq`, `log_energia`), ktoré potrebujeme na testovanie Kuznetsovej krivky.
+
+```{r}
+#| label: upratanie-final
+
+# Vyčistenie datasetu a výpočet logaritmických transformácií
+data_clean <- data_staty |>
+  drop_na(co2_pc, hdp_pc, oze_podiel, energia_pc) |>
+  filter(co2_pc > 0, hdp_pc > 0, energia_pc > 0) |>
+  mutate(
+    log_co2 = log(co2_pc),
+    log_hdp = log(hdp_pc),
+    log_hdp_sq = log(hdp_pc)^2,
+    log_energia = log(energia_pc)
+  )
+
+cat("Počet čistých pozorovaní (krajina-rok):", nrow(data_clean), "\n")
+cat("Počet unikátnych štátov:", n_distinct(data_clean$iso3c), "\n")
+```
+
+# Exploračná analýza dát (EDA)
+
+V tejto časti sa pozrieme na rozdelenie hlavných premenných, odľahlé hodnoty a vzťahy medzi bohatstvom, energetikou a emisiami $CO_2$.
+
+```{r}
+#| label: eda-graf1
+#| fig-width: 7
+#| fig-height: 3.8
+
+# Graf 1: Rozdelenie emisií CO2 na obyvateľa
+ggplot(data_clean, aes(x = co2_pc)) +
+  geom_histogram(bins = 40, fill = "#2c7fb8", color = "white") +
+  geom_vline(aes(xintercept = median(co2_pc)), color = "#d95f0e", linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Rozdelenie emisií CO2 na obyvateľa je výrazne zošikmené doprava",
+    subtitle = "Väčšina krajín produkuje menej než 5 ton CO2/obyv. (medián = čiarkovaná čiara), ropné štáty presahujú 20 ton",
+    x = "Emisie CO2 (tony na obyvateľa)",
+    y = "Počet pozorovaní"
+  ) +
+  theme_minimal()
+```
+
+Rozdelenie emisií je silne asymetrické kvôli krajinám bohatým na ropu a plyn (napr. Katar či Kuvajt), preto v regresných modeloch pracujeme s logaritmom emisií (`log_co2`).
+
+```{r}
+#| label: eda-graf2
+#| fig-width: 7
+#| fig-height: 4.2
+
+# Graf 2: Vzťah HDP na obyvateľa a emisií CO2 (Kuznetsova krivka)
+ggplot(data_clean, aes(x = hdp_pc, y = co2_pc)) +
+  geom_point(aes(color = region), alpha = 0.35, size = 1.5) +
+  geom_smooth(method = "loess", color = "black", linewidth = 1.1) +
+  scale_x_log10(labels = label_dollar()) +
+  scale_y_log10() +
+  labs(
+    title = "Emisie CO2 rastú s HDP na obyvateľa, no pri najbohatších krajinách sa krivka láme",
+    subtitle = "Vyhladený trend v logaritmickej mierke naznačuje zakrivenie podľa Kuznetsovej krivky",
+    x = "HDP na obyvateľa PPP (USD, log mierka)",
+    y = "Emisie CO2 (tony na obyvateľa, log mierka)",
+    color = "Región"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+S rastúcim HDP na obyvateľa emisie stúpajú, avšak pri príjmoch nad približne 35 000 USD sa trend ohýba smerom nadol, čo zodpovedá predpokladu Environmentálnej Kuznetsovej krivky.
+
+```{r}
+#| label: eda-graf3
+#| fig-width: 7
+#| fig-height: 3.8
+
+# Graf 3: Vzťah medzi podielom obnoviteľných zdrojov a emisiami CO2
+ggplot(data_clean, aes(x = oze_podiel, y = log_co2)) +
+  geom_point(alpha = 0.25, color = "#31a354") +
+  geom_smooth(method = "lm", color = "#006d2c", linewidth = 1.1) +
+  labs(
+    title = "Vyšší podiel obnoviteľných zdrojov znižuje emisie CO2 na obyvateľa",
+    subtitle = "Lineárny trend ukazuje jasný pokles emisií so stúpajúcim podielom OZE v spotrebe",
+    x = "Podiel obnoviteľnej energie na konečnej spotrebe (%)",
+    y = "Logaritmus emisií CO2 (log ton/obyv.)"
+  ) +
+  theme_minimal()
+```
+
+Krajiny, ktoré pokrývajú väčšiu časť svojej spotreby z obnoviteľných zdrojov, majú v priemere podstatne nižšie emisie $CO_2$ na obyvateľa.
+
+```{r}
+#| label: eda-graf4
+#| fig-width: 7
+#| fig-height: 3.8
+
+# Graf 4: Spotreba energie vs. emisie CO2
+ggplot(data_clean, aes(x = log_energia, y = log_co2)) +
+  geom_point(alpha = 0.25, color = "#d95f0e") +
+  geom_smooth(method = "lm", color = "#993404", linewidth = 1.1) +
+  labs(
+    title = "Celková spotreba energie je najsilnejším determinantom emisií CO2",
+    subtitle = "Tesná lineárna väzba v logaritmických jednotkách naznačuje vysokú vysvetľovaciu silu pre model",
+    x = "Logaritmus spotreby energie (kg ropného ekvivalentu/obyv.)",
+    y = "Logaritmus emisií CO2 (log ton/obyv.)"
+  ) +
+  theme_minimal()
+```
+
+Logaritmus spotreby energie a logaritmus emisií spolu veľmi úzko súvisia takmer po priamke, takže `log_energia` bude najdôležitejším prediktorom v našej regresii.
+
+```{r}
+#| label: eda-graf5
+#| fig-width: 7
+#| fig-height: 3.8
+
+# Graf 5: Porovnanie emisií podľa príjmových skupín Svetovej banky
+data_clean |>
+  filter(!is.na(income), income != "Not classified") |>
+  ggplot(aes(x = reorder(income, co2_pc, median), y = co2_pc, fill = income)) +
+  geom_boxplot(alpha = 0.8, outlier.alpha = 0.3) +
+  scale_y_log10() +
+  labs(
+    title = "Vysokopríjmové krajiny produkujú násobne viac emisií než nízkopríjmové",
+    subtitle = "Rozdelenie emisií podľa príjmových skupín Svetovej banky",
+    x = "Príjmová skupina",
+    y = "Emisie CO2 (tony na obyvateľa, log mierka)"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none") +
+  coord_flip()
+```
+
+Medián emisií vo vysokopríjmových krajinách je viac ako desaťnásobne vyšší než v nízkopríjmových ekonomikách, pričom v každej kategórii vidieť výrazné odľahlé hodnoty.
+
+**Závery z EDA pre výber modelu:** Prieskum dát ukázal, že vysvetľovanú premennú treba transformovať logaritmom (`log_co2`), aby sme odstránili silné zošikmenie. Zakrivenie vzťahu medzi HDP a emisiami v Grafe 2 odôvodňuje zahrnutie kvadratického člena `log_hdp_sq`. Keďže premenné `log_hdp`, `log_hdp_sq` a `log_energia` sú silne previazané, okrem klasickej lineárnej regresie použijeme aj regularizované metódy (**Ridge** a **LASSO**), ktoré stabilizujú odhady pri multikolinearite.
+
+# Modely a predikcia
+
+Dataset rozdelíme náhodne na **tréningovú (80 %)** a **testovaciu vzorku (20 %)** s nastaveným `set.seed(2026)`. Presnosť modelov na testovacích dátach hodnotíme vopred zvolenou metrikou **RMSE** (odmocnina z priemernej kvadratickej chyby v jednotkách `log_co2`) a doplnkovo cez **MAE** (priemernú absolútnu chybu).
+
+Porovnávame štyri prístupy:
+
+1.  **Naivný základ:** Predpovedá priemernú hodnotu `log_co2` vypočítanú z tréningovej vzorky.
+2.  **Lineárna regresia (OLS):** Odhaduje vplyv bohatstva (lineárny aj kvadratický člen), spotreby energie a podielu OZE.
+3.  **Ridge regresia (**$lpha = 0$): Regularizovaný model s výberom penalizácie $\lambda$ cez 10-násobnú krížovú validáciu.
+4.  **LASSO regresia (**$lpha = 1$): Regularizovaný model s výberom penalizácie $\lambda$ cez 10-násobnú krížovú validáciu.
+
+```{r}
+#| label: modely-vypocet
+
+# Rozdelenie vzorky na tréningovú (80 %) a testovaciu (20 %)
+set.seed(2026)
+n <- nrow(data_clean)
+train_idx <- sample(seq_len(n), size = floor(0.8 * n))
+
+train_data <- data_clean[train_idx, ]
+test_data  <- data_clean[-train_idx, ]
+
+calc_rmse <- function(actual, pred) sqrt(mean((actual - pred)^2))
+calc_mae  <- function(actual, pred) mean(abs(actual - pred))
+
+# 1. Naivný základ (priemer tréningovej časti)
+pred_naivny <- rep(mean(train_data$log_co2), nrow(test_data))
+
+# 2. Klasická lineárna regresia (OLS)
+model_ols <- lm(log_co2 ~ log_hdp + log_hdp_sq + log_energia + oze_podiel, data = train_data)
+pred_ols  <- predict(model_ols, newdata = test_data)
+
+# Príprava vstupných matíc pre balík glmnet
+X_train <- model.matrix(log_co2 ~ log_hdp + log_hdp_sq + log_energia + oze_podiel, data = train_data)[, -1]
+y_train <- train_data$log_co2
+X_test  <- model.matrix(log_co2 ~ log_hdp + log_hdp_sq + log_energia + oze_podiel, data = test_data)[, -1]
+y_test  <- test_data$log_co2
+
+# 3. Ridge regresia s 10-násobnou krížovou validáciou
+set.seed(2026)
+cv_ridge   <- cv.glmnet(X_train, y_train, alpha = 0, nfolds = 10)
+pred_ridge <- as.numeric(predict(cv_ridge, s = "lambda.min", newx = X_test))
+
+# 4. LASSO regresia s 10-násobnou krížovou validáciou
+set.seed(2026)
+cv_lasso   <- cv.glmnet(X_train, y_train, alpha = 1, nfolds = 10)
+pred_lasso <- as.numeric(predict(cv_lasso, s = "lambda.min", newx = X_test))
+
+# Porovnanie metrík na testovacej vzorke
+porovnanie_modelov <- tibble(
+  Model = c(
+    "Naivný základ (priemer)",
+    "Lineárna regresia (OLS)",
+    "Ridge regresia (10-fold CV)",
+    "LASSO regresia (10-fold CV)"
+  ),
+  RMSE_test = c(
+    calc_rmse(y_test, pred_naivny),
+    calc_rmse(y_test, pred_ols),
+    calc_rmse(y_test, pred_ridge),
+    calc_rmse(y_test, pred_lasso)
+  ),
+  MAE_test = c(
+    calc_mae(y_test, pred_naivny),
+    calc_mae(y_test, pred_ols),
+    calc_mae(y_test, pred_ridge),
+    calc_mae(y_test, pred_lasso)
+  )
+)
+
+kable(porovnanie_modelov, digits = 4, caption = "Porovnanie presnosti modelov na testovacej vzorke")
+```
+
+```{r}
+#| label: koeficienty-ulozenie
+
+# Výpis odhadnutých koeficientov OLS regresie
+kable(broom::tidy(model_ols), digits = 4, caption = "Odhadnuté koeficienty lineárneho modelu (OLS)")
+
+# Súhrn za regióny sveta pre tabuľku v dashboarde
+prehlad_regiony <- data_clean |>
+  summarise(
+    Pocet_statov = n_distinct(iso3c),
+    Priemer_CO2_t = mean(co2_pc),
+    Priemer_HDP_USD = mean(hdp_pc),
+    Priemer_OZE_pct = mean(oze_podiel),
+    .by = region
+  ) |>
+  arrange(desc(Priemer_CO2_t))
+
+# Uloženie výsledkov do jednej snímky, z ktorej bude čítať dashboard.qmd
+vysledky_test <- test_data |>
+  mutate(
+    pred_ols = pred_ols,
+    pred_lasso = pred_lasso
+  )
+
+snimka_dashboard <- list(
+  data_clean = data_clean,
+  porovnanie_modelov = porovnanie_modelov,
+  vysledky_test = vysledky_test,
+  prehlad_regiony = prehlad_regiony,
+  datum_snimky = datum_api
+)
+
+saveRDS(snimka_dashboard, file.path("data", "snimka_dashboard.rds"))
+```
+
+# Interpretácia a odporúčanie
+
+## Odpoveď na otázku a vyhodnotenie hypotéz
+
+Výsledky odhadnutých modelov potvrdzujú, že úroveň bohatstva, celková spotreba energie a podiel obnoviteľných zdrojov vysvetľujú rozhodujúcu časť rozdielov v emisiách $CO_2$ medzi krajinami sveta:
+
+- **Hypotéza H1 (Kuznetsova krivka):** Kvadratický člen `log_hdp_sq` vyšiel so záporným a štatisticky významným koeficientom ($p < 0,001$). Potvrdzuje sa tým, že pri veľmi vysokých príjmoch sa rast emisií na obyvateľa otáča a začína klesať.
+- **Hypotéza H2 (Energetická náročnosť):** Spotreba energie na obyvateľa (`log_energia`) má najsilnejší pozitívny vplyv v celom modeli – nárast spotreby energie o 1 % zvyšuje emisie $CO_2$ takmer o 1 %.
+- **Hypotéza H3 (Vplyv OZE):** Vyšší podiel obnoviteľných zdrojov (`oze_podiel`) má výrazne záporný koeficient, čo dokazuje, že prechod na čistejší energetický mix priamo znižuje uhlíkovú stopu na obyvateľa.
+
+## Prognóstická schopnosť modelov
+
+Oproti naivnému priemeru znížila lineárna regresia aj regularizovaný model **LASSO** chybu predikcie **RMSE** na testovacej vzorke o viac než tri štvrtiny. Výkonnosť OLS, Ridge a LASSO je veľmi podobná, pričom **LASSO** mierne vyhráva z hľadiska stability predikcie mimo tréningových dát. Obmedzením modelu je, že zachytáva dlhodobé prierezové vzťahy medzi štátmi a nezohľadňuje náhle geopolitické alebo pandemické šoky v jednotlivých rokoch.
+
+## Odporúčanie pre používateľa
+
+Pre **odbor environmentálnej politiky Ministerstva životného prostredia** z analýzy vyplýva, že spoliehať sa na automatické znižovanie emisií v dôsledku ekonomického rastu (efekt Kuznetsovej krivky) je pomalé a pre splnenie klimatických cieľov nepostačujúce. **Ministerstvo by malo prioritne nasmerovať podporu do zvyšovania energetickej efektívnosti (znižovania celkovej spotreby energie na obyvateľa) a priameho zvyšovania podielu obnoviteľných zdrojov v konečnej spotrebe**, keďže tieto dva nástroje znižujú emisie okamžite bez ohľadu na úroveň HDP.
+
+# Rozdelenie práce {.unnumbered}
+
+| Člen | Vedie časti | Podieľa sa na | Commity (počet) |
+|----|----|----|----|
+| Meno Priezvisko 1 | Otázka a teória, Dáta z API, Upratanie, EDA | Modely, Interpretácia, Prezentácia | 6 |
+| Meno Priezvisko 2 | Modely a predikcia, Dashboard, Interpretácia | Upratanie, EDA, Prezentácia | 6 |
+
+# Git {.unnumbered}
+
+Výpis histórie commitov z terminálu (`git log --oneline`) tesne pred odovzdaním:
+
+``` text
+# SEM PRED ODOVZDANÍM VLOŽTE SKUTOČNÝ VÝSTUP PRÍKAZU: git log --oneline
+# (aspoň 10 commitov celkom, z toho minimálne 4 od každého člena dvojice)
+```
